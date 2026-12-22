@@ -192,3 +192,61 @@ def test_open_app_understands_edge_browser(monkeypatch):
         "open_app", {"name": "the Edge browser"}, "open the edge browser"
     )
     assert asked == ["edge"] and out == "Opened the Edge browser."
+
+
+def _models(monkeypatch, answers):
+    """Two NVIDIA models; *answers*: model -> pieces of text, an exception fails it."""
+    import httpx
+
+    from ultron.server import ultron_brain as b
+
+    url = "https://integrate.api.nvidia.com/v1/chat/completions"
+    monkeypatch.setattr(b, "_endpoint", lambda m: (url, {"a": "b"}, "brain"))
+    monkeypatch.setattr(p, "MODEL", "own")
+    monkeypatch.setattr(p, "_DOWN", {})
+    asked = []
+
+    def post(_httpx, _url, body, _headers, wait=20):
+        asked.append((body["model"], wait))
+        for piece in answers[body["model"]]:
+            if piece is TimeoutError:
+                raise httpx.ReadTimeout("silent")
+            yield piece
+
+    monkeypatch.setattr(p, "_post", post)
+    return asked
+
+
+def test_a_silent_model_hands_over_and_is_asked_last_for_a_while(monkeypatch):
+    asked = _models(monkeypatch, {"own": [TimeoutError], "brain": ["press enter"]})
+    assert "".join(p._stream([])) == "press enter\n"
+    assert asked == [("own", p.FIRST_S), ("brain", 20)]
+    asked.clear()
+    assert "".join(p._stream([])) == "press enter\n"
+    assert asked == [("brain", p.FIRST_S)]  # no waiting for the silent one again
+
+
+def test_a_model_that_breaks_off_never_repeats_or_half_runs_a_step(monkeypatch):
+    broken = ['click #1\ntype "be', TimeoutError]
+    asked = _models(monkeypatch, {"own": broken, "brain": ["click #1\n"]})
+    assert "".join(p._stream([])) == "click #1\n"
+    assert [m for m, _ in asked] == ["own"]
+
+
+def test_when_both_fail_pilot_says_so(monkeypatch):
+    import httpx
+    import pytest
+
+    _models(monkeypatch, {"own": [TimeoutError], "brain": [TimeoutError]})
+    with pytest.raises(httpx.ReadTimeout):
+        list(p._stream([]))
+
+
+def test_after_a_site_is_typed_it_looks_before_going_on(monkeypatch):
+    monkeypatch.setattr(p, "LOAD_S", 0)
+    calls, run_tool = _setup(
+        monkeypatch,
+        ['type "youtube.com"\npress enter\ntype "berd"\n', 'done "Opened."'],
+    )
+    assert list(p.run("t", "go on youtube in this tab", run_tool))
+    assert [c[1]["text"] for c in calls if c[0] == "desktop_type"] == ["youtube.com"]

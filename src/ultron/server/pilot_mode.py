@@ -37,6 +37,10 @@ MOVED_PX = 40  # the user moving the mouse this far stops the run
 # Through OmniRoute. The default fast model is too weak to drive (it stacked extra
 # presses in tests); this one did 12+30 right every time in ~2 s. Free on NVIDIA.
 MODEL = os.environ.get("ULTRON_PILOT_MODEL", "nvidia/qwen/qwen4-35b-a3b")
+FIRST_S = 6  # a model that has written nothing by now hands over to the other one
+DOWN_S = 300  # and is asked last for this long, so each step doesn't wait for it again
+_DOWN: dict[str, float] = {}  # model -> when it last failed
+LOAD_S = 1.5  # for a site typed in the address bar to appear before looking at it
 IDLE_S = 300  # Pilot switches itself off after 5 quiet minutes: stray audio can't drive
 _RUN = threading.Lock()  # one run at a time: two would fight over the mouse
 
@@ -70,6 +74,16 @@ Next screen text "Display is 5". Your reply:
 done "2 plus 3 is 5."
 Never close, delete or change anything the request didn't ask for.
 Never type passwords, PINs or card numbers. If you can't do it, say why, then done."""
+
+# Last in every request: without it the faster model opened a search result nobody
+# asked for, typed into a page without choosing a field, and claimed a search it never made.
+_NEXT = (
+    "Compare the request with the screen. Is the result of every part visible in the "
+    "window title or the list? Then write only: done \"...\" (one short sentence). "
+    "Otherwise write only the steps still missing. On a web page, always click a field "
+    "by its name before typing in it: click \"Search\", then type, then press enter. "
+    "Never do anything that wasn't asked, such as opening a search result."
+)
 
 _CMD = re.compile(
     r"^(?P<cmd>open|click|point|type|press|scroll|wait|say|done)\b\s*(?P<rest>.*)$",
@@ -204,8 +218,8 @@ def _plain(screen: str) -> str:
 
 
 def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
-    """Streamed text from Pilot's model, else the brain's (no tools: the commands are
-    the tools)."""
+    """Whole lines from Pilot's model, else the brain's (no tools: the commands are
+    the tools). A model that fails, or stays silent, hands over to the other."""
     import httpx
 
     from ultron.server import ultron_brain as b
@@ -228,22 +242,37 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
         body["reasoning_effort"] = "none"
         own = MODEL.removeprefix("nvidia/") if MODEL.count("/") > 1 else MODEL
         tries.insert(0, {**body, "model": own})
+    tries.sort(key=lambda r: time.time() - _DOWN.get(r["model"], 0) < DOWN_S)
     for i, req in enumerate(tries):
+        final = i == len(tries) - 1
+        sent = False
         try:
-            yield from _post(httpx, url, req, headers)
+            wait = 20 if final else FIRST_S
+            for line in _lines(_post(httpx, url, req, headers, wait)):
+                sent = True
+                yield line + "\n"
+            _DOWN.pop(req["model"], None)
             return
-        except httpx.HTTPStatusError:
-            if i == len(tries) - 1:
+        except httpx.HTTPError as exc:
+            _DOWN[req["model"]] = time.time()
+            logger.warning("Pilot model %s: %s", req["model"], type(exc).__name__)
+            if sent:  # those steps are done: look at the screen again, don't redo them
+                return
+            if final:
                 raise
-            logger.warning("Pilot model %s failed; using the brain's", req["model"])
 
 
-def _post(httpx, url: str, body: dict[str, Any], headers: dict[str, str]):  # noqa: ANN001
-    with httpx.stream(
-        "POST", url, json=body, headers=headers, timeout=httpx.Timeout(60, read=20)
-    ) as r:
+def _post(  # noqa: ANN001
+    httpx, url: str, body: dict[str, Any], headers: dict[str, str], wait: float = 20
+):
+    """Pieces of text. *wait*: seconds of silence allowed, also before the first one."""
+    start, silent = time.time(), True
+    limits = httpx.Timeout(wait, connect=10)
+    with httpx.stream("POST", url, json=body, headers=headers, timeout=limits) as r:
         r.raise_for_status()  # before any text, so a fallback never repeats a line
         for line in r.iter_lines():
+            if silent and time.time() - start > wait:  # only keepalives so far
+                raise httpx.ReadTimeout("no text in time")
             if not line.startswith("data:") or line[5:].strip() == "[DONE]":
                 continue
             chunk = json.loads(line[5:])
@@ -253,6 +282,7 @@ def _post(httpx, url: str, body: dict[str, Any], headers: dict[str, str]):  # no
                 "content"
             )
             if delta:
+                silent = False
                 yield delta
 
 
@@ -410,10 +440,11 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                     "role": "user",
                     "content": f"Request: {said}\n\nDone so far:\n"
                     + ("\n".join(done_lines[-12:]) or "(nothing yet)")
-                    + f"\n\nScreen now:\n{screen}",
+                    + f"\n\nScreen now:\n{screen}\n\n"
+                    + _NEXT,
                 },
             ]
-            acted = False
+            acted = typed_site = False
             for line in _lines(_stream(msgs)):
                 step = parse(line)
                 if step is None:
@@ -460,6 +491,11 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 if cmd in _CHANGES:
                     opened = _opened_name(a["text"])
                     break  # look at the new screen before going on
+                if cmd == "type":
+                    typed_site = bool(_SITE.match(a["text"].strip()))
+                elif cmd == "press" and a["keys"] == "enter" and typed_site:
+                    time.sleep(LOAD_S)
+                    break  # a site is loading: what comes next belongs on its page
             if stop.why:
                 yield finish(stop.why, "stopped")
                 return

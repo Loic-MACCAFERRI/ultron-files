@@ -30,5 +30,6 @@ for example with a USB stick.
 - "Any new emails?" means recent unread mail, not every unread one
 - Faster start, and no waiting for OmniRoute when another provider is used
 - NVIDIA models used directly no longer return empty answers (chat and Pilot)
+- Pilot switches to the backup model when one goes silent, does only what was asked, and its cursor always starts
 - Orb: no dark blocks, no square edge
 - The original project's GitHub workflows are left out

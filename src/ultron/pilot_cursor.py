@@ -84,7 +84,33 @@ def _run() -> None:
 def _loop() -> None:  # noqa: PLR0915
     from ultron.server import desktop_control as dc
 
-    u32, g32 = ctypes.windll.user32, ctypes.windll.gdi32
+    # Own copies with real handle types: as plain ints, a handle above 31 bits made
+    # SelectObject raise on some starts, and there was no cursor at all.
+    u32, g32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    u32.GetDC.argtypes, u32.GetDC.restype = [w.HWND], w.HDC
+    g32.CreateCompatibleDC.argtypes = [w.HDC]
+    g32.CreateCompatibleDC.restype = w.HDC
+    g32.CreateDIBSection.argtypes = [
+        w.HDC,
+        ctypes.c_void_p,
+        w.UINT,
+        ctypes.c_void_p,
+        w.HANDLE,
+        w.DWORD,
+    ]
+    g32.SelectObject.argtypes = [w.HDC, w.HGDIOBJ]
+    g32.SelectObject.restype = w.HGDIOBJ
+    u32.UpdateLayeredWindow.argtypes = [
+        w.HWND,
+        w.HDC,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        w.HDC,
+        ctypes.c_void_p,
+        w.COLORREF,
+        ctypes.c_void_p,
+        w.DWORD,
+    ]
     u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # real pixels, like UIA
     ex = (
         0x80000 | 0x20 | 0x8 | 0x80 | 0x08000000
