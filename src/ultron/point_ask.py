@@ -1,5 +1,5 @@
 """Point and ask (Windows): hold Ctrl + Fn, move the mouse over something and ask
-about it out loud. The answer appears in a pill at the top of the screen.
+about it out loud, or let go and type. The answer appears in a pill at the top of the screen.
 
 Most keyboards never tell Windows about Fn, so Ctrl + Fn arrives as Ctrl on its own.
 That is what this waits for: Ctrl held with no other key or click, and the mouse moving.
@@ -24,7 +24,9 @@ log = logging.getLogger("ultron.desktop")
 
 HOLD_S = 0.45  # Ctrl alone for this long...
 MOVE = 60  # ...and the mouse moved this far (at 100 % scale)
-AFTER_S = 4.0  # after a circle you may let go first and ask within this time
+AFTER_S = 4.0  # after a circle you may let go first and ask aloud within this time
+TYPE_S = 15.0  # ...or start typing within this time
+IDLE_S = 60.0  # a question left half typed goes away
 VIEW = (1000, 640)  # the least that is shown around what you point at
 CTRL, ESC = 0x11, 0x1B
 # Mouse buttons and every key, except Ctrl itself (0x11, 0xA2, 0xA3) and 0xFF, which
@@ -154,6 +156,10 @@ class PointAsk:
         self.until = 0.0  # when the answer goes away
         self.held = False
         self.hearing = False  # mid-question: letting go of Ctrl doesn't cut it off
+        self.box = False  # let go after a circle: the pill has a text box
+        self._typed = False  # something is in it
+        self._deaf = False  # only noise was heard: from now on it's typing only
+        self._edited = 0.0
         self.asked = 0  # counts questions, so a late answer to an old one is dropped
         self._since = self._released = self._grace = 0.0
         self._spoiled = False
@@ -174,17 +180,22 @@ class PointAsk:
                 self.held, self._released = False, now
                 # A circle is clearly meant for Ultron; without one, letting go ends it.
                 ring = circled(self._path, self.scale)
-                self._grace = AFTER_S if ring else 0.6
+                self._grace = TYPE_S if ring else 0.6
+                self.box = bool(ring) and self.phase == "listening"
             self._since, self._spoiled = 0.0, False
-            late = now - self._released > self._grace
+            late = (
+                now - self._edited > IDLE_S
+                if self._typed
+                else now - self._released > self._grace
+            )
             if self.phase == "listening" and late and not self.hearing:
                 self.close()
             return
-        if self._spoiled:
-            return
+        if self._spoiled or (self._typed and self.phase == "listening"):
+            return  # Ctrl+V and the like in the text box are just editing
         if any(self.down(k) for k in _OTHER) or not self.enabled():
             self._spoiled, self.held = True, False
-            if self.phase == "listening":
+            if self.phase == "listening" and not self.box:
                 self.close()
             return
         at = self.mouse()
@@ -201,6 +212,7 @@ class PointAsk:
         ):
             self._shot = self.shoot()  # before the pill is on it
             self.held, self.hearing = True, False
+            self.box = self._typed = self._deaf = False
             self.question = self.answer = ""
             self.asked += 1
             self.phase = "listening"
@@ -225,10 +237,32 @@ class PointAsk:
     def listening(self) -> bool:
         return self.phase == "listening"
 
+    @property
+    def wants_voice(self) -> bool:
+        """Is a spoken question still expected? Not once you type."""
+        if self.phase != "listening" or self._typed or self._deaf:
+            return False
+        return self.held or self.hearing or self.clock() - self._released < AFTER_S
+
+    def typing(self, text: str) -> None:
+        """The text box changed."""
+        self._typed, self._edited = bool(text.strip()), self.clock()
+        if self._typed:
+            self.hearing = False
+
     def heard(self) -> int:
         """The question is complete: show that it is being worked on."""
         self.phase, self.hearing = "thinking", False
         return self.asked
+
+    def unheard(self, turn: int) -> None:
+        """It was only noise: back to the text box if there is one, else close."""
+        if turn != self.asked or self.phase != "thinking":
+            return
+        if self.box:
+            self.phase, self._deaf, self._released = "listening", True, self.clock()
+        else:
+            self.close()
 
     def ask(self, question: str) -> dict | None:
         """What to send with the question, or None when it was cancelled meanwhile."""
@@ -266,4 +300,5 @@ class PointAsk:
     def close(self) -> None:
         self.phase = self.question = self.answer = ""
         self._shot, self.hearing = None, False
+        self.box = self._typed = self._deaf = False
         self.until = 0.0

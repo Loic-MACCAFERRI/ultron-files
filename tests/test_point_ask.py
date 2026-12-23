@@ -91,9 +91,43 @@ def test_after_a_circle_you_can_let_go_and_then_ask():
     d.run(1.2, loop)
     d.keys = set()
     d.run(3)
-    assert d.p.listening
+    assert d.p.listening and d.p.wants_voice and d.p.box
     d.run(1.5)
+    assert d.p.listening and not d.p.wants_voice  # now only the text box is left
+    d.run(11)
     assert not d.p.phase and d.p._shot is None  # nothing asked: the picture is gone
+
+
+def test_a_typed_question_isnt_cut_off_by_time_shortcuts_or_noise():
+    d = Desk()
+    d.keys = {CTRL}
+    d.run(1.2, loop)
+    d.keys = set()
+    d.run(0.1)
+    d.p.hearing = True
+    d.p.typing("is this")
+    assert not d.p.wants_voice
+    d.run(30)
+    d.keys = {CTRL, 0x56}  # Ctrl+V
+    d.run(0.3)
+    d.keys = {CTRL}
+    d.run(1, line)
+    assert d.p.listening and d.shots == 1
+    d.keys = set()
+    d.run(31)
+    assert not d.p.phase  # left half typed for a minute
+
+
+def test_noise_leaves_the_text_box_open():
+    d = Desk()
+    d.keys = {CTRL}
+    d.run(1.2, loop)
+    d.keys = set()
+    d.run(0.1)
+    d.p.unheard(d.p.heard())
+    assert d.p.listening and d.p.box and not d.p.wants_voice
+    d.p.heard()
+    assert d.p.ask("What is this?")["question"] == "What is this?"
 
 
 def test_without_a_circle_letting_go_ends_it_unless_you_are_speaking():
@@ -219,7 +253,7 @@ def test_worth_it_is_looked_up_first(looks, monkeypatch):
         lambda m, tools: asked.append((m, tools)) or {"content": "No, sir."},
     )
     assert point_answer.answer("img", "Is this worth paying?") == "No, sir."
-    assert ran == [("web_search", {"query": "Sony WH-1000XM4 price review worth it"})]
+    assert ran == [("web_search", {"query": "Sony WH-1000XM4 review worth it price"})]
     messages, tools = asked[0]
     assert tools is False and "EUR 250" in messages[-1]["content"]
 
@@ -256,3 +290,42 @@ def test_the_window_tells_the_desktop_app_its_theme(monkeypatch):
     assert c.post("/v1/ultron/theme", params={"accent": "#FFC247"}).status_code == 200
     seen = c.get("/v1/ultron/events", params={"client": "hud"}).json()
     assert seen["accent"] == "#ffc247"
+
+
+def test_with_only_the_local_model_it_is_named_then_looked_up(monkeypatch):
+    prompts, ran = [], []
+
+    def look(image, q, prompt="", local=True, prefer=""):
+        prompts.append(prompt)
+        return "Bambu Lab P2S\nPrice: $1,499" if local else ""
+
+    def chat(messages, tools):
+        assert "1,499" not in messages[-1]["content"]  # the small model makes these up
+        return {"content": "Yes, sir."}
+
+    monkeypatch.setattr(vision_mode, "look", look)
+    monkeypatch.setattr(ultron_brain, "_chat", chat)
+    monkeypatch.setattr(
+        ultron_brain, "_run_tool", lambda c, n, a, s: ran.append(a) or ""
+    )
+    q = "is this 3d printer worth buying compared to other printers"
+    assert point_answer.answer("img", q) == "Yes, sir."
+    assert "only that name" in prompts[-1]
+    assert ran == [{"query": "Bambu Lab P2S vs alternatives review price"}]
+
+
+def test_made_up_figures_and_rivals_are_caught():
+    data = "Bambu Lab P2S costs $549.00, rated 4,5 by 1,200 owners. Rival: X2D, $799"
+    assert not point_answer.unbacked(
+        "The P2S is $549, the X2D $799 (1200 owners).", data
+    )
+    assert point_answer.unbacked("Rated 4.8/5, beats the MK4.", data) == [
+        "4.8",
+        "5",
+        "mk4",
+    ]
+    text = "Yes, it scores 4.8. It costs $549, less than the X2D. The MK4 is slower."
+    assert point_answer.only_backed(text, data) == (
+        "Yes. It costs $549, less than the X2D."
+    )
+    assert "check the price" in point_answer.only_backed("No, it's $9.", data)

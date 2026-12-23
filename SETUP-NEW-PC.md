@@ -25,7 +25,7 @@ for example with a USB stick.
 ## Changes from the original
 
 - Chats: new, delete, and named after the first message
-- Hold Ctrl + Fn, circle something and ask about it; the answer shows in a pill in the theme's colour
+- Hold Ctrl + Fn, circle something, then ask aloud or let go and type; the answer shows in a pill in the theme's colour. "Is it worth buying?" is looked up on the web, and figures the search didn't return are removed
 - Follow-up questions are understood, and the question itself is answered first
 - "Any new emails?" means recent unread mail, not every unread one
 - Faster start, and no waiting for OmniRoute when another provider is used

@@ -52,6 +52,8 @@ try {
             'ULTRON_PROVIDER=nvidia'
             '# Free key from https://build.nvidia.com (starts with nvapi-)'
             'NVIDIA_API_KEY='
+            '# Optional: free backup for pictures, from https://openrouter.ai (starts with sk-or-)'
+            'OPENROUTER_API_KEY='
             ''
             '# Optional: Gmail address and a Google "app password" (not your normal password)'
             'GMAIL_ADDRESS='

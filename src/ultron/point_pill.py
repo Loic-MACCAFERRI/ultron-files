@@ -15,8 +15,10 @@ W = 560  # logical width; the height follows the answer
 H = 52
 LINES = 6
 RED = "#ff2a1f"  # the orb's own colour and the first theme
-TEXT = "segoeui.ttf"
+TEXT, TEXT_FAMILY = "segoeui.ttf", "Segoe UI"
 BUTTON = (W - 82, 13, W - 14, 39)  # Cancel / Close, logical
+FIELD = (54, 10, W - 92, 42)  # the text box, logical
+FIELD_BG = (34, 28, 34)
 
 
 def on_button(x: float, y: float, scale: float) -> bool:
@@ -93,6 +95,7 @@ def render(
     orb=None,  # noqa: ANN001
     hover: bool = False,
     accent: str = RED,
+    box: bool = False,
 ) -> Image.Image:
     """One frame; *orb* is an RGBA picture of Ultron's orb."""
     u = SS * scale
@@ -109,7 +112,9 @@ def render(
         lines = wrap(
             (question or "One moment")
             if phase == "thinking"
-            else f"Ask about this{dots}",
+            else ""
+            if box
+            else question or f"Ask about this{dots}",
             body,
             width,
             2,
@@ -141,16 +146,24 @@ def render(
     # dark letters on a light theme's lit button (gold, cyan), white on the others
     light = 0.299 * acc[0] + 0.587 * acc[1] + 0.114 * acc[2] > 130
     on_acc = (16, 10, 14) if light else (255, 255, 255)
-    box = tuple(v * u for v in BUTTON)
+    if box:  # the window puts a real text field on top of this
+        d.rounded_rectangle(
+            tuple(v * u for v in FIELD),
+            8 * u,
+            fill=FIELD_BG,
+            outline=_mix((40, 36, 42), acc, 0.5),
+            width=round(u),
+        )
+    btn = tuple(v * u for v in BUTTON)
     d.rounded_rectangle(
-        box,
-        (box[3] - box[1]) / 2,
+        btn,
+        (btn[3] - btn[1]) / 2,
         fill=_mix((30, 25, 30), acc, 0.8 if hover else 0.12),
         outline=_mix((40, 36, 42), acc, 1.0 if hover else 0.6),
         width=round(u),
     )
     d.text(
-        ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2),
+        ((btn[0] + btn[2]) / 2, (btn[1] + btn[3]) / 2),
         "Close" if phase == "answer" else "Cancel",
         font=small,
         fill=on_acc if hover else (226, 214, 220),

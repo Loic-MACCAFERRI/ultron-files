@@ -580,6 +580,7 @@ class Ears:
         self.app = app
         self.restart = threading.Event()
         self.ready = False
+        self.open = False  # a microphone is connected and being read
 
     def _models(self):
         from faster_whisper import WhisperModel
@@ -631,8 +632,10 @@ class Ears:
                         if dev is not None
                         else "default mic",
                     )
+                    self.open = True
                     self._loop(stream, wake, stt)
             except Exception:
+                self.open = False
                 log.warning("Microphone error; retrying in 5 s", exc_info=True)
                 self.app.set_state("error")
                 time.sleep(5)
@@ -654,7 +657,7 @@ class Ears:
         pre: collections.deque = collections.deque(maxlen=5)
         while not self.restart.is_set():
             chunk = stream.read(CHUNK)[0][:, 0]
-            if self.app.point.listening:
+            if s["listening"] and self.app.point.wants_voice:
                 self._pointed(stream, stt, [*pre, chunk], noise)
                 pre.clear()
                 continue
@@ -728,7 +731,7 @@ class Ears:
         self.app.set_state("hearing")
         start = time.time()
         last_voice = released = 0.0
-        while point.listening:
+        while point.wants_voice:
             chunk = stream.read(CHUNK)[0][:, 0]
             frames.append(chunk)
             now = time.time()
@@ -747,7 +750,9 @@ class Ears:
                 or now - start > 25
             ):
                 break
-        if not point.listening:  # another key, a click or Esc: not a question
+        else:  # typing instead, too late, another key, a click or Esc
+            return
+        if not point.wants_voice:
             return
         turn = point.heard()
         self.app.set_state("thinking")
@@ -755,8 +760,7 @@ class Ears:
         segs, _ = stt.transcribe(audio, language="en", beam_size=5, vad_filter=True)
         text = _WAKE_PREFIX.sub("", " ".join(seg.text for seg in segs).strip()).strip()
         if not text or _HALLUCINATION.match(text) or _STOP.match(text):
-            if point.asked == turn:
-                point.close()
+            point.unheard(turn)
             return
         log.info("Asked about the screen: %s", text[:200])
         threading.Thread(
@@ -1084,6 +1088,7 @@ class Widget:
         self.ask_label.bind("<ButtonRelease-1>", self._ask_click)
         self.ask_label.bind("<Motion>", self._ask_motion)
         self.ask_label.bind("<Leave>", lambda _e: self._ask_over(False))
+        self._box_init(tk, hwnd, ex)
 
     @staticmethod
     def _click_through(win) -> None:  # noqa: ANN001
@@ -1092,6 +1097,103 @@ class Widget:
         hwnd = user32.GetParent(win.winfo_id())
         ex = user32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE: layered, click-through
         user32.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x20)
+
+    def _box_init(self, tk, hwnd: int, ex: int) -> None:  # noqa: ANN001
+        """The pill's text box: a real one, so pasting, selecting and accents work."""
+        from ultron import point_pill
+
+        bg = "#{:02x}{:02x}{:02x}".format(*point_pill.FIELD_BG)
+        font = (point_pill.TEXT_FAMILY, -round(16 * self.pill_k))  # minus: pixels
+        self.box_hwnd, self.box_ex = hwnd, ex
+        self.box_text = tk.StringVar(self.root)
+        self.box_text.trace_add("write", lambda *_: self._box_typed())
+        self.box = tk.Entry(
+            self.ask,
+            textvariable=self.box_text,
+            bg=bg,
+            fg="#f3f0f2",
+            bd=0,
+            highlightthickness=0,
+            font=font,
+        )
+        self.box_hint = tk.Label(self.ask, bg=bg, fg="#a89ea6", bd=0, font=font)
+        self.box_hint.bind("<Button-1>", lambda _e: self.box.focus_force())
+        self.box.bind("<Return>", self._box_send)
+        self.box.bind("<KP_Enter>", self._box_send)
+        self.box_open = False
+        self.box_turn = 0
+        self.box_back = 0  # the window you were in, which gets the keyboard back
+
+    def _box_typed(self) -> None:
+        text = self.box_text.get()
+        if self.box_open:
+            self.app.point.typing(text)
+            self._box_hint_place(not text)
+
+    def _box_hint_place(self, show: bool) -> None:
+        from ultron import point_pill
+
+        k, (x0, y0, _, _) = self.pill_k, point_pill.FIELD
+        if show:
+            self.box_hint.place(
+                x=round((x0 + 11) * k), y=round((y0 + 4) * k), height=round(24 * k)
+            )
+            self.box_hint.lift()
+        else:
+            self.box_hint.place_forget()
+
+    def _box_send(self, _e=None) -> str:  # noqa: ANN001
+        text = self.box_text.get().strip()[:500]
+        if text and self.app.point.listening:
+            self.app.mouth.stop()
+            turn = self.app.point.heard()
+            threading.Thread(
+                target=self.app.answer_point, args=(text, turn), daemon=True
+            ).start()
+            self._ask_frame()
+        return "break"
+
+    def _box_show(self, on: bool) -> None:
+        """Open the text box with the keyboard in it, or give the keyboard back."""
+        from ultron import point_pill
+
+        user32, k = ctypes.windll.user32, self.pill_k
+        x0, y0, x1, y1 = point_pill.FIELD
+        self.box_open = on
+        if on:
+            self.box_turn = self.app.point.asked
+            self.box_text.set("")
+            voice = self.app.s["listening"] and self.app.ears.open
+            self.box_hint.configure(
+                text="Type your question, or say it"
+                if voice
+                else "Type your question, then Enter"
+            )
+            self.box.configure(insertbackground=self.app.s["accent"])
+            self.box.place(
+                x=round((x0 + 9) * k),
+                y=round((y0 + 4) * k),
+                width=round((x1 - x0 - 18) * k),
+                height=round((y1 - y0 - 8) * k),
+            )
+            self._box_hint_place(True)
+            user32.SetWindowLongW(self.box_hwnd, -20, self.box_ex & ~0x08000000)
+            self.box_back = user32.GetForegroundWindow()
+            user32.SetForegroundWindow(self.box_hwnd)
+            if user32.GetForegroundWindow() != self.box_hwnd:
+                # Windows only allows this from the background right after a key press
+                user32.keybd_event(0x12, 0, 0, 0)  # Alt down
+                user32.keybd_event(0x12, 0, 2, 0)  # Alt up
+                user32.SetForegroundWindow(self.box_hwnd)
+            self.box.focus_force()
+        else:
+            self.box.place_forget()
+            self._box_hint_place(False)
+            mine = user32.GetForegroundWindow() == self.box_hwnd
+            user32.SetWindowLongW(self.box_hwnd, -20, self.box_ex | 0x08000000)
+            if mine and self.box_back:  # unless you already went elsewhere yourself
+                user32.SetForegroundWindow(self.box_back)
+            self.box_back = 0
 
     def _ask_click(self, e) -> None:  # noqa: ANN001
         from ultron import point_pill
@@ -1116,6 +1218,11 @@ class Widget:
 
         p = self.app.point
         phase, question, answer = p.phase, p.question, p.answer
+        box = phase == "listening" and p.box
+        if self.box_open and (not box or self.box_turn != p.asked):
+            self._box_show(False)
+        if phase == "listening" and not (self.app.s["listening"] and self.app.ears.open):
+            question = "Circle it, then let go and type"
         if not phase:
             if self.ask_last:
                 self.ask.withdraw()
@@ -1125,14 +1232,22 @@ class Widget:
         self.ask_tick += 1
         tick = 0 if phase == "answer" else self.ask_tick
         accent = self.app.s["accent"]
-        frame = (phase, question, answer, tick, self.ask_hover, accent)
+        frame = (phase, question, answer, tick, self.ask_hover, accent, box)
         if frame == self.ask_last:
             return
         look = {"listening": "hearing", "thinking": "thinking"}.get(phase, "speaking")
         orbs = self.pil.get(look) or self.pil.get("idle")
         orb = orbs[self.ask_tick % len(orbs)] if orbs else None
         img = point_pill.render(
-            phase, question, answer, self.ask_tick, self.pill_k, orb, self.ask_hover, accent
+            phase,
+            question,
+            answer,
+            self.ask_tick,
+            self.pill_k,
+            orb,
+            self.ask_hover,
+            accent,
+            box,
         )
         self.ask_img = ImageTk.PhotoImage(img)  # kept: Tk drops unreferenced images
         self.ask_label.configure(image=self.ask_img)
@@ -1142,6 +1257,8 @@ class Widget:
             self.ask.deiconify()
         self.ask.attributes("-topmost", True)
         self.ask_last = frame
+        if box and not self.box_open:
+            self._box_show(True)
 
     def _pill_frame(self) -> None:
         from PIL import ImageTk
@@ -1257,8 +1374,6 @@ class UltronApp:
         self.point = PointAsk(
             lambda: (
                 self.s["point"]
-                and self.s["listening"]
-                and self.ears.ready
                 and not self.pilot  # Pilot presses keys itself
             ),
             on_cancel=self.mouth.stop,

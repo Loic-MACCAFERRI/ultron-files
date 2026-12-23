@@ -121,7 +121,12 @@ def look(
             logger.warning("Vision %s failed: %s", model, type(exc).__name__)
     if not local:
         return ""
-    from ultron.server.assistant_tools import LOCAL_URL, VISION_KEEP, VISION_MODEL
+    from ultron.server.assistant_tools import (
+        LOCAL_URL,
+        VISION_KEEP,
+        VISION_MODEL,
+        VISION_OPTIONS,
+    )
 
     r = httpx.post(
         f"{LOCAL_URL}/api/chat",
@@ -131,6 +136,7 @@ def look(
             "stream": False,
             "think": False,
             "keep_alive": VISION_KEEP,
+            "options": {**VISION_OPTIONS, "num_predict": 200},
             "messages": [{"role": "user", "content": text, "images": [b64]}],
         },
     )

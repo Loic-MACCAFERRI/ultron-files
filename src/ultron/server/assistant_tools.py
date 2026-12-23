@@ -355,6 +355,13 @@ def _scheduler() -> None:
         time.sleep(15)
 
 
+# The same everywhere: Ollama loads the model again whenever these change.
+VISION_OPTIONS = {
+    "num_ctx": 8192,
+    "num_gpu": int(os.environ.get("ULTRON_NUM_GPU", "999")),
+}
+
+
 def _warm_vision() -> None:
     """Load the local model now so the first screen read (and cloud fallback) is fast."""
     try:
@@ -363,10 +370,7 @@ def _warm_vision() -> None:
             json={
                 "model": VISION_MODEL,
                 "keep_alive": VISION_KEEP,
-                "options": {
-                    "num_ctx": 8192,
-                    "num_gpu": int(os.environ.get("ULTRON_NUM_GPU", "999")),
-                },
+                "options": VISION_OPTIONS,
             },
             timeout=180,
         )
@@ -453,10 +457,7 @@ def read_screen(question: str) -> str:
             "stream": False,
             "think": False,
             "keep_alive": VISION_KEEP,
-            "options": {
-                "num_ctx": 8192,
-                "num_gpu": int(os.environ.get("ULTRON_NUM_GPU", "999")),
-            },
+            "options": VISION_OPTIONS,
             "messages": [
                 {
                     "role": "user",
